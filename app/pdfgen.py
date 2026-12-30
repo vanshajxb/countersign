@@ -28,7 +28,7 @@ def _classic(c, s, v, lines, sub, taxes, total):
     c.setFont("Helvetica", 9); c.drawString(42, H - 62, v["address"]); c.drawString(42, H - 76, "GSTIN: " + v["gstin"])
     c.setFillColor(ink); c.setFont("Helvetica-Bold", 15); c.drawString(42, H - 125, "Tax Invoice")
     y = H - 150; c.setFont("Helvetica", 10)
-    for a, b in [("Invoice No:", s["number"]), ("Invoice Date:", _d(s["date"]))] + ([("PO Number:", s["po"])] if s["po"] else []) + ([("Service Period:", s["period"])] if s["period"] else []):
+    for a, b in ([("Invoice No:", s["number"])] if s["number"] else []) + ([("Invoice Date:", _d(s["date"]))] if s["date"] else []) + ([("PO Number:", s["po"])] if s["po"] else []) + ([("Service Period:", s["period"])] if s["period"] else []):
         c.setFont("Helvetica", 10); c.drawString(42, y, a); c.setFont("Helvetica-Bold", 10); c.drawString(130, y, b); y -= 16
     y -= 8; c.setFont("Helvetica", 9); c.drawString(42, y, "Billed to"); c.setFont("Helvetica-Bold", 10); c.drawString(42, y - 14, BUYER["name"])
     c.setFont("Helvetica", 9); c.drawString(42, y - 27, BUYER["address"]); c.drawString(42, y - 40, "Buyer GSTIN: " + BUYER["gstin"]); y -= 72
@@ -40,7 +40,9 @@ def _classic(c, s, v, lines, sub, taxes, total):
     c.setStrokeColor(HexColor("#b9c6c9")); c.line(42, y + 6, W - 42, y + 6); y -= 14
     for a, b in [("Subtotal", sub)] + [(f"{n} @ {r:g}%", t) for n, r, t in taxes]:
         c.drawRightString(445, y, a); c.drawRightString(W - 48, y, plain(b)); y -= 17
-    c.setFont("Helvetica-Bold", 12); c.drawRightString(445, y - 4, "Total Payable"); c.drawRightString(W - 48, y - 4, plain(total)); y -= 60
+    if not s.get("no_total"):
+        c.setFont("Helvetica-Bold", 12); c.drawRightString(445, y - 4, "Total Payable"); c.drawRightString(W - 48, y - 4, plain(total))
+    y -= 60
     c.setFont("Helvetica-Bold", 9); c.drawString(42, y, "Payment details"); c.setFont("Helvetica", 9)
     c.drawString(42, y - 14, "Account No: " + s["account"]); c.drawString(42, y - 28, "IFSC: " + v["ifsc"]); c.drawString(42, y - 42, "Terms: 30 days from invoice date")
     c.setFont("Helvetica", 8); c.drawString(42, 40, f"Queries: {v['email']}")
@@ -57,7 +59,8 @@ def _sidebar(c, s, v, lines, sub, taxes, total):
     def side(a, b):
         nonlocal y
         c.setFont("Times-Roman", 9); c.drawString(24, y, a); c.setFont("Times-Bold", 11); c.drawString(24, y - 14, b); y -= 38
-    side("Bill number", s["number"]); side("Dated", _d(s["date"]))
+    if s["number"]: side("Bill number", s["number"])
+    if s["date"]: side("Dated", _d(s["date"]))
     if s["po"]: side("Your order ref", s["po"])
     if s["period"]: side("Period covered", s["period"])
     side("Our GSTIN", v["gstin"]); side("Pay to A/c no.", s["account"]); side("IFSC", v["ifsc"])
@@ -70,17 +73,17 @@ def _sidebar(c, s, v, lines, sub, taxes, total):
     c.line(x, y2 + 8, W - 30, y2 + 8); y2 -= 12
     for a, b in [("Taxable value", sub)] + [(f"{n} {r:g}%", t) for n, r, t in taxes]:
         c.drawRightString(455, y2, a); c.drawRightString(W - 30, y2, plain(b)); y2 -= 18
-    c.setFont("Times-Bold", 14); c.drawRightString(455, y2 - 6, "Amount due"); c.drawRightString(W - 30, y2 - 6, plain(total))
+    if not s.get("no_total"): c.setFont("Times-Bold", 14); c.drawRightString(455, y2 - 6, "Amount due"); c.drawRightString(W - 30, y2 - 6, plain(total))
     c.setFont("Times-Italic", 10); c.drawString(x, y2 - 60, "Payment due within 30 days. Thank you.")
 
 def _letter(c, s, v, lines, sub, taxes, total):
     c.setFillColor(HexColor("#222222")); c.setFont("Courier-Bold", 17); c.drawCentredString(W / 2, H - 70, v["name"])
     c.setFont("Courier", 10); c.drawCentredString(W / 2, H - 88, v["address"]); c.drawCentredString(W / 2, H - 103, "GSTIN " + v["gstin"]); c.line(50, H - 116, W - 50, H - 116)
     c.setFont("Courier", 11); y = H - 146
-    rows = ["Bill No. " + s["number"], "Date: " + _d(s["date"])] + (["Order ref: " + s["po"]] if s["po"] else []) + (["Period: " + s["period"]] if s["period"] else []) + ["", "To: " + BUYER["name"], BUYER["address"], "", "Being charges for work completed as per your order:", ""]
+    rows = (["Bill No. " + s["number"]] if s["number"] else []) + (["Date: " + _d(s["date"])] if s["date"] else []) + (["Order ref: " + s["po"]] if s["po"] else []) + (["Period: " + s["period"]] if s["period"] else []) + ["", "To: " + BUYER["name"], BUYER["address"], "", "Being charges for work completed as per your order:", ""]
     for r in rows: c.drawString(50, y, r); y -= 17
     for l in lines: c.drawString(66, y, "- " + l["desc"]); y -= 17
-    y -= 16; c.setFont("Courier-Bold", 13); c.drawString(50, y, "Total payable INR " + plain(total)); y -= 18
+    y -= 16; c.setFont("Courier-Bold", 13); c.drawString(50, y, "Total payable as agreed" if s.get("no_total") else "Total payable INR " + plain(total)); y -= 18
     c.setFont("Courier", 11); c.drawString(50, y, f"(inclusive of {' and '.join(f'{n} @ {r:g}%' for n, r, _ in taxes)})"); y -= 50
     for r in ["Pay by NEFT to", "A/c No. " + s["account"], "IFSC " + v["ifsc"]]: c.drawString(50, y, r); y -= 16
     c.drawString(50, y - 60, "For " + v["name"]); c.setFont("Times-Italic", 20); c.drawString(60, y - 95, "S. Raman"); c.setFont("Courier", 10); c.drawString(50, y - 112, "Authorised signatory")

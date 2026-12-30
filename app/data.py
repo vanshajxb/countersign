@@ -55,7 +55,7 @@ def _inv(sample, title, teaches, layout, vendor, number, dt, po, lines, *, rate=
          scan=False, total_only=False, group_="main"):
     return dict(id=sample, title=title, teaches=teaches, group=group_, spec=dict(
         layout=layout, vendor=vendor, number=number, date=dt, po=po, rate=rate or 18, period=period or "",
-        account=bank or VENDORS[vendor]["account"], scan=scan, total_only=total_only,
+        account=bank or VENDORS[vendor]["account"], scan=scan, total_only=total_only, no_total=False,
         lines=[dict(desc=d, qty=q, unit=u) for d, q, u in lines]))
 
 SAMPLES = {s["id"]: s for s in [

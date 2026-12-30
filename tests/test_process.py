@@ -107,3 +107,10 @@ def test_wrong_order_number_is_never_quietly_replaced(c, po, said):
     r = edit(c, "clean", po=po); assert r["state"] == "paused" and said in r["choices"]["lead"]
     c.post(f"/api/runs/{r['id']}/choose", json={"po": "PO-2041"}); assert wait(c, r["id"])["decision"] == "approve"
 def test_plain_invoice_number(c): assert edit(c, "clean", number="1182")["decision"] == "approve"
+
+@pytest.mark.parametrize("s", ["clean", "repeat", "nopo"])
+@pytest.mark.parametrize("e,word", [(dict(number=""), "invoice number"), (dict(date=""), "the date"), (dict(no_total=True), "the total"), (dict(number="", date="", no_total=True), "the invoice number, the date and the total")])
+def test_missing_basics_go_back_to_the_vendor(c, s, e, word):
+    r = edit(c, s, scan=False, **e)
+    if r["state"] == "paused": c.post(f"/api/runs/{r['id']}/choose", json={"po": "PO-2068"}); r = wait(c, r["id"])
+    assert r["state"] == "done" and r["decision"] == "return" and word in r["headline"] and word in r["output"]["body"], r["headline"]

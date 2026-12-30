@@ -29,6 +29,8 @@ def same_period(a, b):
     return ka == kb if ka and kb else bool(a) and (a or "").strip().lower() == (b or "").strip().lower()
 def month_name(key): return f"{date(int(key[:4]), int(key[5:]), 1):%B %Y}"
 
+def listed(xs): return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
+
 def tolerance(facts, policy):
     pct = policy["vendor_pct"].get(facts.get("vendor_id"), policy["pct"])
     return min(pct_of(facts.get("tol_base") or 0, pct), policy["cap"]), pct
@@ -41,18 +43,20 @@ def run_checks(f, policy):
     # 1. the reading itself
     miss, unsure = f.get("missing") or [], f.get("unconfirmed") or []
     if miss:
-        out.append(_c("reading", "Reading", "block", f"Missing from the invoice: {', '.join(miss)}.",
+        out.append(_c("reading", "Reading", "block", f"Missing from the invoice: {listed(miss)}.",
             "An invoice needs a number, a date and a total before it can be paid.", "return",
-            f"The vendor sends an invoice that shows {', '.join(miss)}.", {"missing": []}, ["number", "date", "total"]))
+            f"The vendor sends an invoice that shows {listed(miss)}.", {"missing": []}, ["number", "date", "total"]))
     elif unsure:
-        out.append(_c("reading", "Reading", "block", f"Could not confirm on the page: {', '.join(unsure)}.",
+        out.append(_c("reading", "Reading", "block", f"Could not confirm on the page: {listed(unsure)}.",
             "A key value must be found on the page, or read the same way twice.", "hold",
-            f"A person confirms {', '.join(unsure)} against the document.", {"unconfirmed": []}))
+            f"A person confirms {listed(unsure)} against the document.", {"unconfirmed": []}))
     else:
         out.append(_c("reading", "Reading", "pass", "Every key value was found on the page.",
             "A key value must be found on the page, or read the same way twice."))
     # 2. arithmetic and tax
-    if f.get("sum_gap"):
+    if "the total" in miss:
+        out.append(_c("sums", "Arithmetic", "skip", "Not checked. There is no total to add up to.", "Skipped when the total is missing."))
+    elif f.get("sum_gap"):
         out.append(_c("sums", "Arithmetic", "block", f"The invoice does not add up. It is out by {inr(abs(f['sum_gap']))}.",
             "Lines must add up to the subtotal, and subtotal plus tax to the total, within ₹1.", "return",
             "The vendor sends a corrected invoice that adds up.", {"sum_gap": 0}, ["subtotal", "total"]))
@@ -108,6 +112,8 @@ def run_checks(f, policy):
             "Someone links this invoice to the right open order.", {"po_problem": None}, ["po"]))
     elif f.get("po") and d.get("verdict") == "duplicate":
         out.append(_c("balance", "Order balance", "skip", "Not checked. A duplicate is stopped whatever is left on the order.", "Skipped for duplicates."))
+    elif f.get("po") and f.get("billed") is None:
+        out.append(_c("balance", "Order balance", "skip", "Not checked. The invoice shows no amount to compare.", "Skipped when there is no amount."))
     elif f.get("po"):
         tol, pct = tolerance(f, policy)
         billed, allowed = f["billed"], f["allowed"]
@@ -148,7 +154,9 @@ def run_checks(f, policy):
             "A new account is confirmed by phone, on the number we already hold. This check cannot be relaxed.", evidence=["account"]))
     # 8. sign-off
     lim = policy["approval_limit"]
-    if (f.get("total") or 0) > lim:
+    if f.get("total") is None:
+        out.append(_c("limit", "Sign-off", "skip", "Not checked. There is no total.", "Skipped when the total is missing."))
+    elif f["total"] > lim:
         out.append(_c("limit", "Sign-off", "block", f"{inr(f['total'])} is above the {inr(lim)} limit.", f"Anything above {inr(lim)} including tax needs a manager.",
             "hold", "A finance manager signs it off.", {"total": lim}, ["total"]))
     else:

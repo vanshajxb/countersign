@@ -197,6 +197,8 @@ def s_order(run, ctx):
         if po["vendor"] != v["id"]:
             f["po_problem"] = f"{po['number']} belongs to {data.VENDORS[po['vendor']]['name']}, not {v['name']}."; return "flag", f["po_problem"], [["On the invoice", r["po"]]]
         run["po"] = po["number"]; return "ok", f"{po['number']}, as printed on the invoice: {po['title']}.", _porows(run, po)
+    if f["billed"] is None:
+        f["po_problem"] = "No order can be matched, because the invoice shows no amount."; return "skip", f["po_problem"], []
     text = " ".join(l["desc"] for l in r["lines"])
     cands = [rules.score_order(text, f["billed"] or 0, r["date"], p, po_balance(run["space"], p, r["period"])[0], ctx["policy"]) for p in data.POS.values() if p["vendor"] == v["id"]]
     how, cands = rules.pick_order(cands); typed = next((n for n in CLOSED if ref and reader._n(n) == ref), None)
@@ -286,6 +288,6 @@ def prepare(run):
         return dict(type="email", to="Finance manager", subject=f"Sign-off needed: {run['vendor']}, {inr(run['total'])}", body=f"Invoice {no} from {run['vendor']} passed every check and is above our sign-off limit.\n\nAmount: {inr(run['total'])} against {run['po']}\nDated: {rules.nice(run['date'])}\n\nPlease approve it or send it back with a question.")
     else:
         why = " ".join(c["said"] for c in blocks.values()); text = f"Thank you for invoice {no}. We need one more detail before we can process it.\n\n{why}\n\nPlease reply with the order number and we will continue."
-    return dict(type="email", to=v["email"] if v else "Sender of the invoice", subject=f"Invoice {no}: " + {"reject": "already received", "return": "please resend", "hold": "a question before we pay"}[d], body=f"{hi}\n\n{text}\n\nRegards,\nAccounts payable, {data.BUYER['name']}")
+    return dict(type="email", to=v["email"] if v else "Sender of the invoice", subject=(f"Invoice {no}: " if run["number"] else "Your recent invoice: ") + {"reject": "already received", "return": "please resend", "hold": "a question before we pay"}[d], body=f"{hi}\n\n{text}\n\nRegards,\nAccounts payable, {data.BUYER['name']}")
 
 FN = [s_intake, s_read, s_verify, s_vendor, s_order, s_control, s_decide, s_act]

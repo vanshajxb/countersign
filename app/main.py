@@ -49,7 +49,7 @@ def boot(request: Request):
 @app.get("/api/ai-check")
 def ai_check(request: Request): limit(request.state.space); return reader.ping(os.getenv("GEMINI_API_KEY", "").strip())
 
-def fname(spec): return re.sub(r"[^\w-]+", "-", spec["number"]) + ".pdf"
+def fname(spec): return (re.sub(r"[^\w-]+", "-", spec["number"]) or "no-number") + ".pdf"
 
 @app.post("/api/samples/{sid}/run")
 def run_sample(sid: str, request: Request):
@@ -61,20 +61,20 @@ def _404(): raise HTTPException(404, "Not found.")
 def sample_file(sid: str):
     s = data.SAMPLES.get(sid) or _404(); return Response(pdfgen.sample(sid, s["spec"]), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname(s["spec"])}"'})
 
-NAMES = dict(number="Invoice number", date="Date", po="PO number", period="Service period", account="Bank account", rate="GST rate", scan="Scanned")
+NAMES = dict(number="Invoice number", date="Date", po="PO number", period="Service period", account="Bank account", rate="GST rate", scan="Scanned", no_total="Total left out")
 @app.post("/api/edited")
 def edited(request: Request, body: dict = Body(...)):
     base = data.SAMPLES.get(body.get("sample")) or _404(); old = base["spec"]; new = json.loads(json.dumps(old)); e = body.get("edits") or {}
     try:
         for k in ("number", "po", "period", "account"):
             if k in e: new[k] = re.sub(r"[^\w /.\-]", "", str(e[k]))[:28].strip()
-        if not new["number"]: raise ValueError("Give the invoice a number.")
+        if "date" in e and not e["date"]: new["date"] = ""
         if e.get("date"):
             if not reader.iso(str(e["date"])): raise ValueError("Use a real date.")
             new["date"] = str(e["date"])
         if "rate" in e: new["rate"] = float(e["rate"])
         if not 0 <= new["rate"] <= 50: raise ValueError("GST rate must be between 0 and 50.")
-        new["scan"] = bool(e.get("scan", new["scan"]))
+        new["scan"] = bool(e.get("scan", new["scan"])); new["no_total"] = bool(e.get("no_total", False))
         for i, l in enumerate((e.get("lines") or [])[:len(new["lines"])]):
             q, u = float(l["qty"]), float(l["unit"])
             if not (0 < q <= 1e6 and 0 < u <= 1e8): raise ValueError("Quantity and price must be above zero.")
