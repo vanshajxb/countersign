@@ -114,3 +114,20 @@ def test_missing_basics_go_back_to_the_vendor(c, s, e, word):
     r = edit(c, s, scan=False, **e)
     if r["state"] == "paused": c.post(f"/api/runs/{r['id']}/choose", json={"po": "PO-2068"}); r = wait(c, r["id"])
     assert r["state"] == "done" and r["decision"] == "return" and word in r["headline"] and word in r["output"]["body"], r["headline"]
+
+# ---------- slow or overloaded models ----------
+def staged(monkeypatch, plan):
+    monkeypatch.setenv("GEMINI_API_KEY", "test"); monkeypatch.setattr(reader, "HEDGE", 0.3); monkeypatch.setattr(reader, "LIMIT", 1.0); order = []
+    def fake_model(blob, model, key, timeout=12):
+        order.append(model); wait_for, ok = plan[reader.MODELS.index(model)]; time.sleep(wait_for)
+        if not ok: raise reader.Unavailable("returned error 503")
+        return reader.clean(GOOD)
+    monkeypatch.setattr(reader, "gemini", fake_model); return order
+def test_slow_model_is_overtaken(c, monkeypatch):
+    staged(monkeypatch, [(3, True), (0.05, True), (0, True)]); t = time.time(); r = sample(c, "clean"); assert r["reader"] == reader.MODELS[1] and r["decision"] == "approve" and time.time() - t < 2
+def test_quick_model_is_used_alone(c, monkeypatch): order = staged(monkeypatch, [(0.05, True)] * 3); sample(c, "clean"); assert order == reader.MODELS[:1]
+def test_overloaded_then_stalled_hands_over_in_time(c, monkeypatch):
+    staged(monkeypatch, [(0, False), (9, True), (0, False)]); t = time.time(); r = sample(c, "clean"); assert r["reader"] == "built-in reader" and r["decision"] == "approve" and time.time() - t < 2.5
+    assert any("too slow" in str(x[1]) for x in r["stages"][1]["rows"])
+def test_a_note_is_not_an_invoice(c):
+    d = pymupdf.open(); d.new_page().insert_text((50, 80), "Team lunch plan. Friday at the usual place. Bring your own water bottle please."); r = wait(c, c.post("/api/upload", files={"file": ("n.pdf", d.tobytes())}).json()["id"]); assert r["decision"] != "approve"

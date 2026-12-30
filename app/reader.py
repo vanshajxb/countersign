@@ -1,5 +1,5 @@
 """Turns a document into fields. Gemini reads first; a built-in reader covers for it. Every value is then looked up on the page."""
-import base64, hashlib, io, json, os, re, threading, time
+import base64, hashlib, io, json, os, queue, re, threading, time
 from datetime import datetime
 import httpx, pymupdf, pytesseract
 from PIL import Image, ImageChops, ImageFilter
@@ -67,15 +67,15 @@ def open_document(blob, name=""):
         words += ws
     return pages, words, scan
 
-def gemini(blob, model, key):
+def gemini(blob, model, key, timeout=12):
     mime = "application/pdf" if blob[:5] == b"%PDF-" else Image.MIME.get(Image.open(io.BytesIO(blob)).format, "image/png")
     parts = [{"inlineData": {"mimeType": mime, "data": base64.b64encode(blob).decode()}}, {"text": PROMPT}]
     url, head = f"{BASE}/models/{model}:generateContent", {"x-goog-api-key": key}
     body = {"contents": [{"role": "user", "parts": parts}]}
     try:
-        r = httpx.post(url, headers=head, timeout=25, json={**body, "generationConfig": {"responseFormat": {"text": {"mimeType": "application/json", "schema": SCHEMA}}}})
+        r = httpx.post(url, headers=head, timeout=timeout, json={**body, "generationConfig": {"responseFormat": {"text": {"mimeType": "application/json", "schema": SCHEMA}}}})
         if r.status_code == 400:      # older request shape
-            r = httpx.post(url, headers=head, timeout=25, json={**body, "generationConfig": {"responseMimeType": "application/json"}})
+            r = httpx.post(url, headers=head, timeout=timeout, json={**body, "generationConfig": {"responseMimeType": "application/json"}})
     except httpx.HTTPError as e: raise Unavailable("timed out" if isinstance(e, httpx.TimeoutException) else "could not be reached")
     if r.status_code == 429: raise Unavailable("is at its rate limit")
     if r.status_code in (401, 403): raise Unavailable("refused the key")
@@ -84,6 +84,29 @@ def gemini(blob, model, key):
         text = "".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"] if not p.get("thought"))
         return clean(json.loads(re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()))
     except (KeyError, IndexError, ValueError, TypeError, AttributeError): raise Unavailable("sent an unusable answer")
+
+HEDGE, LIMIT = float(os.getenv("AI_HEDGE_SECONDS", "3.5")), float(os.getenv("AI_LIMIT_SECONDS", "12"))
+def fastest(blob, key, models=None):
+    """First good answer wins. The next model starts as soon as one fails, or after HEDGE seconds. Everything stops at LIMIT.
+    Returns (model, fields, what went wrong on the way, models not used). Model is None if nobody answered in time."""
+    todo, answers, going, tried = list(MODELS if models is None else models), queue.Queue(), [], []
+    def ask(m):
+        try: answers.put((m, gemini(blob, m, key, LIMIT)))
+        except Unavailable as e: answers.put((m, e))
+        except Exception: answers.put((m, Unavailable("failed")))
+    start = turn = time.monotonic()
+    while todo or going:
+        t = time.monotonic()
+        if t - start >= LIMIT: break
+        if todo and (not going or t >= turn):
+            m = todo.pop(0); going.append(m); turn = t + HEDGE; threading.Thread(target=ask, args=(m,), daemon=True).start()
+        wait = min([start + LIMIT - t] + ([turn - t] if todo else []))
+        try: m, got = answers.get(timeout=max(wait, 0.01))
+        except queue.Empty: continue
+        going.remove(m)
+        if not isinstance(got, Unavailable): return m, got, tried, todo
+        tried.append(f"{m} {got}")
+    return None, None, tried + [f"{m} was too slow" for m in going], todo
 
 def iso(s):
     s = re.sub(r"\s+", " ", (s or "").strip().replace(",", ""))

@@ -110,20 +110,18 @@ def s_intake(run, ctx):
 
 def s_read(run, ctx):
     key, tried, got = os.getenv("GEMINI_API_KEY", "").strip(), [], None
-    ctx["second"] = reader.builtin(ctx["words"]); ctx["models"] = list(reader.MODELS) if key else []
-    while ctx["models"] and not got:
-        m = ctx["models"].pop(0)
-        try: got = reader.gemini(ctx["blob"], m, key); run["reader"] = m
-        except reader.Unavailable as e: tried.append(f"{m} {e}")
+    ctx["second"] = reader.builtin(ctx["words"]); ctx["models"] = []
+    if key: run["reader"], got, tried, ctx["models"] = reader.fastest(ctx["blob"], key)
     if not got: got = ctx["second"]; run["reader"] = "built-in reader"
     run["reading"] = got
     if not any(got[k] for k in ("number", "total", "vendor_name")) or (len(ctx["words"]) < 5 and run["reader"] == "built-in reader"):
-        ctx["stop"] = True; run["facts"]["missing"] = ["a readable invoice"]
+        ctx["stop"] = True; run["facts"]["missing"] = ["any invoice details"]
+        if len(ctx["words"]) >= 5: ctx["why"] = "This does not look like an invoice, so nothing was guessed."
         return "flag", "No invoice could be read from this file.", [["Read by", run["reader"]]] + [["Tried", t] for t in tried]
     n = sum(1 for k in ("vendor_name", "vendor_gstin", "number", "date", "po", "period", "account", "total") if got[k])
     rows = [["Read by", run["reader"]]] + [["Tried first", t] for t in tried] + _fields(got)
     said = f"{'Built-in reader' if run['reader'] == 'built-in reader' else 'Gemini'} found {n} key fields and {len(got['lines'])} line{'s' if len(got['lines']) != 1 else ''}."
-    if tried: said += " It stepped in because Gemini was unavailable."
+    if tried: said += " It stepped in because Gemini was busy or slow." if run["reader"] == "built-in reader" else " A backup model answered, because the first was busy."
     return "ok", said, rows
 
 def _fields(r):
@@ -138,7 +136,7 @@ def s_verify(run, ctx):
     if run["reader"] != "built-in reader" and unproved(r, b) and ctx["models"]:       # one more try with another model
         m = ctx["models"].pop(0)
         try:
-            again = reader.gemini(ctx["blob"], m, os.getenv("GEMINI_API_KEY", "").strip()); b2 = reader.locate(w, again)
+            again = reader.gemini(ctx["blob"], m, os.getenv("GEMINI_API_KEY", "").strip(), 8); b2 = reader.locate(w, again)
             for k in unproved(r, b):
                 if again.get(k) and (b2.get(k) or (ctx["scan"] and again[k] == r[k])):
                     rows.append([f"Second reading by {m}", f"{k}: {again[k] if k != 'total' else inr(again[k])}"]); r[k] = again[k]; b[k] = b2.get(k) or b.get(k); ctx.setdefault("agreed", set()).add(k)
@@ -252,7 +250,7 @@ def s_control(run, ctx):
 def s_decide(run, ctx):
     f, p = run["facts"], ctx["policy"]
     if ctx.get("stop"):
-        run.update(decision="return", headline="The document could not be read, so nothing was guessed.", policy_version=p["version"], vendor=run["vendor"] or "Unknown vendor",
+        run.update(decision="return", headline=ctx.get("why", "The document could not be read, so nothing was guessed."), policy_version=p["version"], vendor=run["vendor"] or "Unknown vendor",
                    way_out=dict(possible=True, conditions=["The vendor sends a clear PDF or scan of the invoice."], proved=False))
         return "flag", "Return to vendor.", []
     d, checks = rules.decide(f, p); run.update(decision=d, checks=checks, headline=rules.headline(f, d, checks), way_out=rules.way_out(f, p), policy_version=p["version"])

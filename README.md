@@ -9,7 +9,7 @@ Takes a vendor invoice (PDF or photo) and decides: approve, hold for review, ret
 | Step | What happens | If something is wrong |
 |---|---|---|
 | 1. Open the file | Detect a digital PDF or a scan, and recognise text | Unreadable: return to vendor |
-| 2. Read the invoice | Gemini returns the fields as JSON | Try the next model, then the built-in reader |
+| 2. Read the invoice | Gemini returns the fields as JSON | Slow or failing: the next model joins in and the first answer wins. After 12 seconds, the built-in reader takes over |
 | 3. Check the reading | Find each key value on the page, then check the arithmetic | Read again with a second model, then ask a person |
 | 4. Identify the vendor | Tax ID first, then name | Unknown: hold |
 | 5. Find the purchase order | Printed number, or a score on amount, description and date | Two close fits, or a closed or unknown number: pause, ask, then resume |
@@ -46,7 +46,8 @@ Tests: `pip install pytest && python -m pytest tests`
 | Setting | Default | Meaning |
 |---|---|---|
 | `GEMINI_API_KEY` | none | Without it, the built-in reader is used |
-| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash` | Tried in this order |
+| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash` | Started in this order |
+| `AI_HEDGE_SECONDS`, `AI_LIMIT_SECONDS` | `3.5`, `12` | When a second model joins in, and when the built-in reader takes over |
 | `STAGE_PACE_SECONDS` | `0.45` | Shortest time each step stays on screen, so people can follow. The time shown beside a step is the real one |
 | `MAX_PARALLEL_RUNS` | `3` | Invoices processed at once |
 
