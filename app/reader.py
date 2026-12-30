@@ -138,7 +138,7 @@ def builtin(words):
         return None
     gst = [g for g in re.findall(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b", text) if g != BUYER["gstin"]]
     dt = r"\d{1,2}[ /.-](?:[A-Za-z]{3,9}|\d{1,2})[ /.-]\d{4}"
-    number = labelled(r"(?:invoice|bill) *(?:no|number|#) *[.:]* +([A-Z]{2,}[ /-]?[\w/-]*\d[\w/-]*)", "Bill number", r"[A-Z]{2,}[\w/-]*\d[\w/-]*")
+    number = labelled(r"(?:invoice|bill) *(?:no|number|#) *[.:]* +([A-Z]{1,}[ /-]?[\w/-]*\d[\w/-]*|\d[\w/-]*)", "Bill number", r"[A-Z]*[\w/-]*\d[\w/-]*")
     total = None
     for l in L:
         if re.search(r"total payable|amount due|grand total|^total\b", l, re.I):

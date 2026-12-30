@@ -10,6 +10,9 @@ STAGES = [("intake", "Open the file"), ("read", "Read the invoice"), ("verify", 
 _slots = threading.Semaphore(int(os.getenv("MAX_PARALLEL_RUNS", "3")))
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+CLOSED = {h["po"] for h in data.HISTORY} - set(data.POS)
+def today(): return max(data.TODAY, (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()).isoformat()     # India time
+
 class Pause(Exception): pass
 
 # ---------- workspace: every visitor gets a private copy, so two people testing never collide ----------
@@ -45,7 +48,7 @@ def on_ledger(r): return not r["superseded"] and r["state"] == "done" and (r["de
 
 def po_balance(space, po, period="", skip=None):
     used = [r for r in db.runs(space) if on_ledger(r) and r["po"] == po["number"] and r["id"] != skip and r["facts"].get("billed")]
-    if po["kind"] == "monthly": used = [r for r in used if (r.get("period") or "").lower() == (period or "").lower()]
+    if po["kind"] == "monthly": used = [r for r in used if rules.same_period(r.get("period"), period)]
     return po["value"] - sum(r["facts"]["billed"] for r in used), used
 
 # ---------- starting and resuming ----------
@@ -196,7 +199,9 @@ def s_order(run, ctx):
         run["po"] = po["number"]; return "ok", f"{po['number']}, as printed on the invoice: {po['title']}.", _porows(run, po)
     text = " ".join(l["desc"] for l in r["lines"])
     cands = [rules.score_order(text, f["billed"] or 0, r["date"], p, po_balance(run["space"], p, r["period"])[0], ctx["policy"]) for p in data.POS.values() if p["vendor"] == v["id"]]
-    how, cands = rules.pick_order(cands); lead = f"{r['po']} is not one of our orders. " if r["po"] else "No order number on the invoice. "
+    how, cands = rules.pick_order(cands); typed = next((n for n in CLOSED if ref and reader._n(n) == ref), None)
+    lead = f"{typed} is already closed. " if typed else f"{r['po']} is not one of our orders. " if r["po"] else "No order number on the invoice. "
+    if how == "sure" and r["po"]: how = "ask"                # the invoice names a different order, so a good fit is a suggestion, not an answer
     rows = [[f"{c['po']}, {c['title']}", f"{c['score']} of 100 (" + ", ".join(f"{a.lower()} {x}/{m}" for a, x, m in c["parts"]) + ")"] for c in cands]
     if how == "sure":
         run["po"] = cands[0]["po"]; return "ok", f"{lead}{cands[0]['po']} is the clear match.", rows
@@ -213,6 +218,7 @@ def _porows(run, po):
 def s_control(run, ctx):
     r, f, v = run["reading"] or {}, run["facts"], ctx.get("vendor"); po = data.POS.get(run["po"]) if run["po"] else None
     f["po"] = run["po"]; f["dup"] = {}
+    f.update(today=today(), date=run["date"], period=run["period"], po_raised=po["raised"] if po else None, monthly=bool(po and po["kind"] == "monthly"))
     if v:
         seen = [dict(number=x["number"], date=x["date"] or "", period=x["period"], total=x["total"], sha=x["sha"]) for x in db.runs(run["space"])
                 if x["vendor"] == v["name"] and x["id"] != run["id"] and not x["superseded"] and x["state"] == "done" and x["decision"] not in ("reject", "return")]
@@ -226,8 +232,8 @@ def s_control(run, ctx):
             elif f["tax_types"] != want: f["tax_problem"] = f"{v['name']} is in {where}, so the tax should be {' and '.join(want)}, not {' and '.join(f['tax_types'])}."
             elif f["tax_amount"] is not None and abs(f["tax_amount"] - round(f["billed"] * f["tax_rate"] / 100)) > 100 and not f["sum_gap"]: f["tax_problem"] = f"{f['tax_rate']:g}% of {inr(f['billed'])} is {inr(round(f['billed'] * f['tax_rate'] / 100))}, but {inr(f['tax_amount'])} is charged."
             else: f["tax_note"] = f"{' and '.join(want)}, {f['tax_rate']:g}%. Right for a vendor in {where}."
-            left, _ = po_balance(run["space"], po, run["period"], run["id"])
-            f.update(allowed=max(left, 0), tol_base=po["value"], allowed_label=f"agreed for {run['period'] or 'the month'}" if po["kind"] == "monthly" else f"left on {po['number']}")
+            left, used = po_balance(run["space"], po, run["period"], run["id"])
+            f.update(allowed=max(left, 0), tol_base=po["value"], allowed_label=f"{'left' if used else 'agreed'} for {run['period'] or 'the month'}" if po["kind"] == "monthly" else f"left on {po['number']}")
             hi = []
             for l in r.get("lines", []):
                 if not l["unit"]: continue
@@ -272,7 +278,9 @@ def prepare(run):
     elif d == "return":
         why = " ".join(c["said"] for c in run["checks"] if c["status"] == "block" and c["effect"] == "return"); text = f"We could not process {('invoice ' + no) if run['number'] else 'the invoice you sent'}. {why}\n\nPlease send a corrected copy and we will pick it up straight away. The due date will be kept where possible."
     elif "balance" in blocks:
-        text = f"Thank you for invoice {no}. It bills {inr(f['billed'])} before tax, but only {inr(f['allowed'])} is {f['allowed_label']}, so it is {inr(f['billed'] - f['allowed'])} over.\n\nCould you check the quantities? If the extra amount was agreed with someone here, please tell us who, so the order can be updated. Otherwise, please send a credit note for the difference. The invoice is on hold until then."
+        text = f"Thank you for invoice {no}. It bills {inr(f['billed'])} before tax, but {('only ' + inr(f['allowed'])) if f['allowed'] else 'nothing'} is {f['allowed_label']}, so it is {inr(f['billed'] - f['allowed'])} over.\n\nCould you check the quantities? If the extra amount was agreed with someone here, please tell us who, so the order can be updated. Otherwise, please send a credit note for the difference. The invoice is on hold until then."
+    elif "dates" in blocks:
+        return dict(type="email", to=f"Whoever raised {run['po']}", subject=f"Invoice {no}: please explain the dates", body=f"Hello,\n\nInvoice {no} from {run['vendor']} for {inr(run['total'])} is on hold. {blocks['dates']['said']}\n\nPlease tell us what happened, and who agreed the purchase. We will release or return the invoice after that.\n\nThank you,\nAccounts payable", note="Not sent. This one goes to a colleague, not the vendor.")
     elif "price" in blocks: text = f"Thank you for invoice {no}. {blocks['price']['said']}\n\nPlease send a corrected invoice, or tell us who agreed the new price."
     elif "limit" in blocks and len(blocks) == 1:
         return dict(type="email", to="Finance manager", subject=f"Sign-off needed: {run['vendor']}, {inr(run['total'])}", body=f"Invoice {no} from {run['vendor']} passed every check and is above our sign-off limit.\n\nAmount: {inr(run['total'])} against {run['po']}\nDated: {rules.nice(run['date'])}\n\nPlease approve it or send it back with a question.")

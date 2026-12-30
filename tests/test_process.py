@@ -88,3 +88,22 @@ def test_invented_total_is_not_trusted(c, monkeypatch):
     fake(monkeypatch, [{**GOOD, "subtotal": 100000, "total": 118000, "taxes": [dict(type="CGST", rate=9, amount=9000), dict(type="SGST", rate=9, amount=9000)], "lines": []}]); r = sample(c, "clean")
     assert r["decision"] == "hold" and "reading" in blocks(r)
 def test_wrong_reading_is_repaired_by_second_model(c, monkeypatch): fake(monkeypatch, [{**GOOD, "number": "MP/2026/9999"}, GOOD]); r = sample(c, "clean"); assert r["number"] == "MP/2026/1182" and r["decision"] == "approve"
+
+# ---------- gaps found while trying to break it ----------
+@pytest.mark.parametrize("p", ["Nov 2026", "Nov-26", "11/2026", "1 Nov 2026 to 30 Nov 2026", "NOVEMBER 2026", "November 1, 2026 - November 30, 2026", "2026-11", "01/11/2026 - 30/11/2026"])
+def test_period_spellings(p): assert rules.period_key(p) == "2026-11"
+@pytest.mark.parametrize("p", ["", None, "Q4 FY27", "Oct 2026 to Nov 2026", "this month"])
+def test_period_not_one_month(p): assert rules.period_key(p) is None
+def test_same_month_written_differently_is_not_paid_twice(c): r = edit(c, "repeat", period="Nov 2026"); assert r["decision"] == "reject" and "duplicate" in blocks(r)
+def test_monthly_bill_must_name_a_month(c): r = edit(c, "repeat", period=""); assert (r["decision"], blocks(r)) == ("return", ["dates"]) and r["way_out"]["proved"]
+def test_month_not_started(c): r = edit(c, "repeat", period="December 2031"); assert (r["decision"], blocks(r)) == ("return", ["dates"]) and "December 2031" in r["output"]["body"]
+def test_future_date(c): r = edit(c, "clean", date="2031-06-01"); assert (r["decision"], blocks(r)) == ("return", ["dates"]) and r["way_out"]["proved"]
+def test_invoice_older_than_its_order(c): r = edit(c, "clean", date="2026-11-01"); assert (r["decision"], blocks(r)) == ("hold", ["dates"]) and r["way_out"]["proved"] and "PO-2041" in r["output"]["to"]
+def test_used_up_order_pays_nothing_more(c):
+    assert edit(c, "clean")["decision"] == "approve"; r = edit(c, "clean", second=True, number="MP/2026/1199", lines=[{"qty": 100, "unit": 20}, {"qty": 100, "unit": 8}])
+    assert (r["decision"], blocks(r)) == ("hold", ["balance"]) and r["way_out"]["proved"]
+@pytest.mark.parametrize("po,said", [("PO-1953", "already closed"), ("PO-2014", "not one of our orders")])
+def test_wrong_order_number_is_never_quietly_replaced(c, po, said):
+    r = edit(c, "clean", po=po); assert r["state"] == "paused" and said in r["choices"]["lead"]
+    c.post(f"/api/runs/{r['id']}/choose", json={"po": "PO-2041"}); assert wait(c, r["id"])["decision"] == "approve"
+def test_plain_invoice_number(c): assert edit(c, "clean", number="1182")["decision"] == "approve"

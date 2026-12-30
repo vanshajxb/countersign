@@ -14,6 +14,21 @@ def nice(d):
     try: x = date.fromisoformat(d); return f"{x.day} {x:%b %Y}"
     except (TypeError, ValueError): return d or "no date"
 
+_MON = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+def period_key(p):
+    """December 2026, Dec-26, 12/2026 and "1 Dec 2026 to 31 Dec 2026" are all 2026-12. None unless it is one clear month."""
+    s, got = (p or "").lower(), set()
+    for m, y4, y2 in re.findall(r"\b(" + "|".join(_MON) + r")[a-z]*(?:[\s.,'’/-]*(?:\d{1,2}(?:st|nd|rd|th)?[\s,]+)?(\d{4})|\s?['’/-](\d{2}))\b", s):
+        got.add((int(y4 or 2000 + int(y2)), _MON.index(m) + 1))
+    if not got:
+        got = {(int(y), int(m)) for m, y in re.findall(r"\b(0?[1-9]|1[0-2])[/-](\d{4})\b", s)} | {(int(y), int(m)) for y, m in re.findall(r"\b(\d{4})-(0[1-9]|1[0-2])\b", s)}
+    if len(got) != 1: return None
+    y, m = got.pop(); return f"{y}-{m:02d}"
+def same_period(a, b):
+    ka, kb = period_key(a), period_key(b)
+    return ka == kb if ka and kb else bool(a) and (a or "").strip().lower() == (b or "").strip().lower()
+def month_name(key): return f"{date(int(key[:4]), int(key[5:]), 1):%B %Y}"
+
 def tolerance(facts, policy):
     pct = policy["vendor_pct"].get(facts.get("vendor_id"), policy["pct"])
     return min(pct_of(facts.get("tol_base") or 0, pct), policy["cap"]), pct
@@ -57,7 +72,25 @@ def run_checks(f, policy):
     else:
         out.append(_c("vendor", "Vendor", "pass", f.get("vendor_note") or "Approved vendor.", "Only vendors on the approved list can be paid.",
             evidence=["vendor_name", "vendor_gstin"]))
-    # 4. duplicate
+    # 4. dates. Checked against the day the invoice was processed, which is stored as a fact, so a replay gives the same answer.
+    if f.get("today") and f.get("date"):
+        rule = "An invoice cannot be dated in the future or before its order. A monthly bill must name one month that has begun."
+        now, key, raised, bad = f["today"], period_key(f.get("period")), f.get("po_raised"), None
+        if f["date"] > now:
+            bad = ("return", f"The invoice is dated {nice(f['date'])}, which is still in the future.", "The vendor sends the invoice with the right date.", {"date": now}, ["date"])
+        elif raised and f["date"] < raised:
+            bad = ("hold", f"The invoice is dated {nice(f['date'])}, but {f['po']} was only raised on {nice(raised)}. The order may have been written to cover a purchase already made.",
+                   f"Whoever raised {f['po']} explains why it came after the invoice.", {"po_raised": None}, ["date", "po"])
+        elif f.get("monthly") and not key:
+            bad = ("return", "This order is billed by the month, and the invoice does not name one month. It could be a second bill for a month already paid.",
+                   "The vendor says which month this covers.", {"period": now[:7]}, ["period", "date"])
+        elif f.get("monthly") and key > now[:7]:
+            bad = ("return", f"It covers {month_name(key)}, which has not started.", f"The vendor sends it again once {month_name(key)} begins.", {"period": now[:7]}, ["period"])
+        elif f.get("monthly") and raised and key < raised[:7]:
+            bad = ("hold", f"It covers {month_name(key)}, before {f['po']} began on {nice(raised)}.", "Someone confirms which order this month belongs to.", {"period": now[:7]}, ["period", "po"])
+        out.append(_c("dates", "Dates", "block", bad[1], rule, bad[0], bad[2], bad[3], bad[4]) if bad else
+                   _c("dates", "Dates", "pass", f"Dated {nice(f['date'])}" + (f", after the order was raised on {nice(raised)}." if raised else ".") + (f" Covers {month_name(key)}." if key else ""), rule, evidence=["date", "period"]))
+    # 5. duplicate
     d = f.get("dup") or {}
     if d.get("verdict") == "duplicate":
         out.append(_c("duplicate", "Duplicate", "block", d["said"], "Same bill if the number matches once formatting is ignored and the amount matches, or if the amount and the service period both match.",
@@ -69,7 +102,7 @@ def run_checks(f, policy):
         out.append(_c("duplicate", "Duplicate", "pass", d.get("said") or "Not seen before.",
             "Same bill if the number matches once formatting is ignored and the amount matches, or if the amount and the service period both match.",
             evidence=["number", "period"]))
-    # 5. order and balance
+    # 6. order and balance
     if f.get("po_problem"):
         out.append(_c("order", "Purchase order", "block", f["po_problem"], "Every payment needs an open order from the same vendor.", "hold",
             "Someone links this invoice to the right open order.", {"po_problem": None}, ["po"]))
@@ -80,7 +113,11 @@ def run_checks(f, policy):
         billed, allowed = f["billed"], f["allowed"]
         over = billed - allowed
         rule = f"Up to {pct:g}% of the order, and never more than {inr(policy['cap'])}: here, {inr(tol)}."
-        if over > tol:
+        if allowed <= 0 and over > 0:                        # tolerance covers small price differences, not an extra bill
+            out.append(_c("balance", "Order balance", "block", f"{inr(billed)} billed, but nothing is {f['allowed_label']}. Earlier bills have used it up.",
+                "Tolerance is for small price differences on an open balance. It never pays an extra bill on a used-up order.", "hold",
+                f"The order is raised by at least {inr(over)}.", {"allowed": billed}, ["po", "subtotal", "total"]))
+        elif over > tol:
             most = allowed + tol
             raise_by = over - tol
             out.append(_c("balance", "Order balance", "block",
@@ -99,8 +136,8 @@ def run_checks(f, policy):
                     f"A unit price can be at most {pct:g}% above the order.", "hold", f"“{worst['desc']}” is billed at the order price of {inr(worst['po_unit'])}.",
                     {"overpriced": []}, ["lines"]))
             else:
-                out.append(_c("price", "Unit prices", "pass", f"Highest is {worst['over_pct']:.1f}% above the order.", f"A unit price can be at most {pct:g}% above the order.", evidence=["lines"]))
-    # 6. bank
+                out.append(_c("price", "Unit prices", "pass", "No unit price is above the order." if worst["over_pct"] < 0.05 else f"Highest is {worst['over_pct']:.1f}% above the order.", f"A unit price can be at most {pct:g}% above the order.", evidence=["lines"]))
+    # 7. bank
     b = f.get("bank") or {}
     if b.get("state") == "changed":
         out.append(_c("bank", "Bank account", "block", f"The invoice asks for payment to an account ending {b['given']}. Our record for this vendor ends {b['on_file']}.",
@@ -109,7 +146,7 @@ def run_checks(f, policy):
     else:
         out.append(_c("bank", "Bank account", "pass", "No account shown, so payment uses the one on record." if b.get("state") == "absent" else f"Matches our record, ending {b.get('on_file', '')}.".replace(", ending .", "."),
             "A new account is confirmed by phone, on the number we already hold. This check cannot be relaxed.", evidence=["account"]))
-    # 7. sign-off
+    # 8. sign-off
     lim = policy["approval_limit"]
     if (f.get("total") or 0) > lim:
         out.append(_c("limit", "Sign-off", "block", f"{inr(f['total'])} is above the {inr(lim)} limit.", f"Anything above {inr(lim)} including tax needs a manager.",
@@ -162,22 +199,23 @@ def find_duplicate(inv, seen):
     for s in sorted(seen, key=lambda s: s["date"], reverse=True):
         same_no = number_key(inv["number"]) and number_key(inv["number"]) == number_key(s["number"])
         same_total = inv["total"] is not None and inv["total"] == s["total"]
-        p1, p2 = (inv.get("period") or "").lower(), (s.get("period") or "").lower()
+        same_month = same_period(inv.get("period"), s.get("period"))
         when = f"{s['number']}, dated {nice(s['date'])}"
         if inv.get("sha") and inv["sha"] == s.get("sha"):
             return dict(verdict="duplicate", of=s, said=f"This exact file was already processed as {when}.")
         if same_no and same_total:
             how = "the same number" if inv["number"] == s["number"] else f"“{inv['number']}” is “{s['number']}” written differently"
-            return dict(verdict="duplicate", of=s, said=f"Already handled as {when}: {how}, for the same {inr(s['total'])}" + (f" and the same period, {s['period']}." if p1 and p1 == p2 else "."))
-        if same_total and p1 and p1 == p2:
+            return dict(verdict="duplicate", of=s, said=f"Already handled as {when}: {how}, for the same {inr(s['total'])}" + (f" and the same period, {s['period']}." if same_month else "."))
+        if same_total and same_month:
             return dict(verdict="duplicate", of=s, said=f"{when} already covers {s['period']} for the same {inr(s['total'])}.")
         if same_no and not same_total:
             return dict(verdict="reused", of=s, said=f"Number {s['number']} was already used on {nice(s['date'])}, for {inr(s['total'])} instead of {inr(inv['total'])}.")
         if same_total and similar is None:
             similar = s
     if similar:
-        p = f" It covers {inv['period']}, not {similar['period']}." if inv.get("period") and similar.get("period") else ""
-        return dict(verdict=None, of=similar, said=f"Same amount as {similar['number']}, but a different bill.{p}")
+        if period_key(inv.get("period")) and period_key(similar.get("period")):
+            return dict(verdict=None, of=similar, said=f"Same amount as {similar['number']}, but a different bill. It covers {inv['period']}, not {similar['period']}.")
+        return dict(verdict=None, of=similar, said=f"Same amount as {similar['number']}, with a different number. No service month is shown to compare.")
     return dict(verdict=None, said=f"Compared with {len(seen)} earlier bill{'s' if len(seen) != 1 else ''} from this vendor. No match.")
 
 # ---------- choosing an order when the invoice names none ----------

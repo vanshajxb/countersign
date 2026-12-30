@@ -12,8 +12,8 @@ Takes a vendor invoice (PDF or photo) and decides: approve, hold for review, ret
 | 2. Read the invoice | Gemini returns the fields as JSON | Try the next model, then the built-in reader |
 | 3. Check the reading | Find each key value on the page, then check the arithmetic | Read again with a second model, then ask a person |
 | 4. Identify the vendor | Tax ID first, then name | Unknown: hold |
-| 5. Find the purchase order | Printed number, or a score on amount, description and date | Two close fits: pause, ask, then resume |
-| 6. Run the payment checks | Reading, arithmetic, tax, vendor, duplicate, order balance, unit price, bank account, sign-off | Each one names its rule |
+| 5. Find the purchase order | Printed number, or a score on amount, description and date | Two close fits, or a closed or unknown number: pause, ask, then resume |
+| 6. Run the payment checks | Reading, arithmetic, tax, vendor, dates, duplicate, order balance, unit price, bank account, sign-off | Each one names its rule |
 | 7. Decide | Reject, then return, then hold. Approve only if nothing is flagged | |
 | 8. Prepare the next step | Payment entry, vendor reply or call script | Nothing is sent or paid automatically |
 
@@ -54,7 +54,8 @@ Tests: `pip install pytest && python -m pytest tests`
 
 - The buyer is a fictional company in Maharashtra, using INR and GST. All vendors, orders and history are made up.
 - Tolerance is 2% of the order or ₹5,000, whichever is lower. Above ₹5,00,000 including tax, a manager signs.
-- Tolerance applies to the whole order, not to each part-bill.
+- Tolerance applies to the whole order, not to each part-bill. Once an order is used up, it allows nothing more.
+- An invoice cannot be dated in the future or before its order. A monthly bill must name one month that has begun.
 - There are no goods receipts, so invoices are matched to orders only (a two-way match).
 - Each visitor gets a private copy of the data. Running a sample again replaces its earlier run, so it starts clean.
 
