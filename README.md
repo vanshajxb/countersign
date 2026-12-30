@@ -1,5 +1,7 @@
 # Countersign
 
+**Live app: https://countersign-ac2k.onrender.com** (the first load can take up to a minute if it has been idle)
+
 Takes a vendor invoice (PDF or photo) and decides: approve, hold for review, return to vendor, or reject. Every reason is shown, and the values behind it are marked on the page.
 
 **AI reads. Rules decide.** Gemini copies fields off the invoice. It never sees the orders, the policy or the decision. Everything after reading is plain, tested code.
